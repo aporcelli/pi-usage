@@ -12,18 +12,12 @@ type PiAuthEntry =
 
 type PiAuth = Record<string, PiAuthEntry>;
 
-const ANSI_WHITE = "\u001b[97m";
-const ANSI_RESET = "\u001b[0m";
 const CODEX_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const COPILOT_VERSION = "0.35.0";
 const COPILOT_EDITOR_VERSION = "vscode/1.107.0";
 const PI_AUTH_PATH = join(homedir(), ".pi", "agent", "auth.json");
 const PI_SETTINGS_PATH = join(homedir(), ".pi", "agent", "settings.json");
 const PI_SESSIONS_PATH = join(homedir(), ".pi", "agent", "sessions");
-
-function asWhite(text: string): string {
-  return `${ANSI_WHITE}${text}${ANSI_RESET}`;
-}
 
 function readJson(path: string): any | null {
   try {
@@ -586,7 +580,7 @@ export default function usageCommand(pi: ExtensionAPI) {
 
       if (first === "limits" || first === "openai-codex" || first === "anthropic" || first === "github-copilot" || first === "openrouter") {
         if (first === "limits" && parts[1]) {
-          ctx.ui.notify(asWhite("Use /usage <provider> for explicit provider checks. '/usage limits' only uses the active provider."), "warning");
+          ctx.ui.notify("Use /usage <provider> for explicit provider checks. '/usage limits' only uses the active provider.", "warning");
           return;
         }
 
@@ -617,24 +611,24 @@ export default function usageCommand(pi: ExtensionAPI) {
               `Current context:   ${ctxStr}`,
               ""
             ];
-            ctx.ui.notify(asWhite(lines.join("\n")), "info");
+            ctx.ui.notify(lines.join("\n"), "info");
           }
         }
 
         if (!provider || !["openai-codex", "anthropic", "github-copilot", "openrouter"].includes(provider)) {
-          ctx.ui.notify(asWhite(`⚠️ ${provider || "unknown"} has no quota API in this plugin. Falling back to local usage.\n`), "warning");
+          ctx.ui.notify(`⚠️ ${provider || "unknown"} has no quota API in this plugin. Falling back to local usage.\n`, "warning");
           const local = renderLocalUsageFromSessions();
-          if (local.ok) ctx.ui.notify(asWhite(local.output.slice(0, 8000)), "info");
-          else ctx.ui.notify(asWhite(`Local usage unavailable.\n${local.error || ""}`), "error");
+          if (local.ok) ctx.ui.notify(local.output.slice(0, 8000), "info");
+          else ctx.ui.notify(`Local usage unavailable.\n${local.error || ""}`, "error");
           return;
         }
 
         const res = fetchProviderLimits(provider as "openai-codex" | "anthropic" | "github-copilot" | "openrouter");
         if (!res.ok) {
-          ctx.ui.notify(asWhite(`⚠️ ${provider} limits unavailable\n${res.error || "unknown error"}`), "warning");
+          ctx.ui.notify(`⚠️ ${provider} limits unavailable\n${res.error || "unknown error"}`, "warning");
           return;
         }
-        ctx.ui.notify(asWhite(res.output || "No limits data."), "info");
+        ctx.ui.notify(res.output || "No limits data.", "info");
         return;
       }
 
@@ -645,10 +639,10 @@ export default function usageCommand(pi: ExtensionAPI) {
 
       const local = renderLocalUsageFromSessions();
       if (!local.ok) {
-        ctx.ui.notify(asWhite(`⚠️ local usage unavailable\n${local.error || "unknown error"}`), "warning");
+        ctx.ui.notify(`⚠️ local usage unavailable\n${local.error || "unknown error"}`, "warning");
         return;
       }
-      ctx.ui.notify(asWhite(local.output), "info");
+      ctx.ui.notify(local.output, "info");
     },
   });
 }
