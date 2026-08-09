@@ -12,7 +12,7 @@ It provides complete visibility into your token consumption without spending LLM
 
 Every time you run `/usage`, it displays:
 1. **Live Session Token Usage:** The exact tokens (input, output, and context window percentage) spent in your current active session.
-2. **Provider Account Limits:** The real-time remaining quota from your active provider's API (e.g., ChatGPT Plus 5-hour limits, GitHub Copilot monthly quotas, OpenRouter credits).
+2. **Provider Account Limits:** The real-time remaining quota from your active provider's API (e.g., ChatGPT weekly usage, GitHub Copilot monthly quotas, OpenRouter credits).
 3. **Graceful Fallback:** If your active provider (like Google Gemini) does not expose a public quota API, it automatically falls back to local historical usage computed directly from your Pi session files.
 
 ## Installation
