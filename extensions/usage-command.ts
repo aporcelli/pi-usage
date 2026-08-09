@@ -169,6 +169,27 @@ function refreshCodexToken(refreshToken: string): string | null {
   }
 }
 
+function hasCodexWindowData(window: any): boolean {
+  if (!window || typeof window !== "object") return false;
+  return window.used_percent !== undefined || window.reset_at !== undefined || window.reset_after_seconds !== undefined;
+}
+
+function pickCodexWeeklyWindow(rateLimit: any): any | null {
+  const windows = [rateLimit?.primary_window, rateLimit?.secondary_window].filter(hasCodexWindowData);
+  if (!windows.length) return null;
+  if (windows.length === 1) return windows[0];
+
+  // ChatGPT used to expose a 5h primary window and a weekly secondary window.
+  // Newer responses only expose weekly limits, and may place that weekly window
+  // in the primary slot. Render a single weekly bar by choosing the longest
+  // reset horizon available instead of assuming primary === 5h.
+  return windows.reduce((best, current) => {
+    const bestReset = Number(best?.reset_after_seconds || 0);
+    const currentReset = Number(current?.reset_after_seconds || 0);
+    return currentReset > bestReset ? current : best;
+  });
+}
+
 function fetchCodexLimits(): { ok: boolean; output?: string; error?: string } {
   const e = readPiAuth("openai-codex") as PiAuthEntry | null;
   if (!e || e.type !== "oauth") return { ok: false, error: "No openai-codex OAuth in ~/.pi/agent/auth.json. Run /login." };
@@ -191,22 +212,19 @@ function fetchCodexLimits(): { ok: boolean; output?: string; error?: string } {
   }
   if (!r.ok || !r.json) return { ok: false, error: r.error || "Codex usage unavailable" };
 
-  const p = r.json?.rate_limit?.primary_window || {};
-  const s = r.json?.rate_limit?.secondary_window || {};
-  const pLeft = Math.max(0, 100 - Number(p.used_percent || 0));
-  const sLeft = Math.max(0, 100 - Number(s.used_percent || 0));
-  const pt = usageTone(pLeft), st = usageTone(sLeft);
+  const weekly = pickCodexWeeklyWindow(r.json?.rate_limit);
+  if (!weekly) return { ok: false, error: "No OpenAI quota window in response." };
+
+  const left = Math.max(0, 100 - Number(weekly.used_percent || 0));
+  const tone = usageTone(left);
 
   const lines: string[] = [];
   lines.push("📈 Account limits (ChatGPT Codex)");
   if (r.json?.email) lines.push(`Account: ${r.json.email}`);
   if (r.json?.plan_type) lines.push(`Plan: ${r.json.plan_type}`);
   lines.push("");
-  lines.push(`${pt.icon} 5h window:  ${bar(pLeft, 24, pt.fill)}  left ${pLeft.toFixed(0)}%`);
-  lines.push(`   Resets:    ${fmtReset(p.reset_at)} (in ${fmtCountdown(p.reset_after_seconds)})`);
-  lines.push("");
-  lines.push(`${st.icon} Weekly:     ${bar(sLeft, 24, st.fill)}  left ${sLeft.toFixed(0)}%`);
-  lines.push(`   Resets:    ${fmtReset(s.reset_at)} (in ${fmtCountdown(s.reset_after_seconds)})`);
+  lines.push(`${tone.icon} Weekly:     ${bar(left, 24, tone.fill)}  left ${left.toFixed(0)}%`);
+  lines.push(`   Resets:    ${fmtReset(weekly.reset_at)} (in ${fmtCountdown(weekly.reset_after_seconds)})`);
   return { ok: true, output: lines.join("\n") };
 }
 
