@@ -433,10 +433,55 @@ function fetchOpenRouterLimits(): { ok: boolean; output?: string; error?: string
   return { ok: true, output: lines.join("\n") };
 }
 
+function fetchOpenCodeGoLimits(): { ok: boolean; output?: string; error?: string } {
+  const e = readPiAuth("opencode-go") as PiAuthEntry | null;
+  const stored = e?.type === "api_key" ? String(e.key || "").trim() : "";
+  const key =
+    stored ||
+    String(process.env.OPENCODE_API_KEY || "").trim() ||
+    String(process.env.OPENCODE_GO_API_KEY || "").trim();
+  if (!key) {
+    return {
+      ok: false,
+      error: "No opencode-go API key found. Set OPENCODE_API_KEY or add opencode-go to ~/.pi/agent/auth.json.",
+    };
+  }
+
+  const r = runCurlJson("https://opencode.ai/zen/go/v1/usage", [
+    `Authorization: Bearer ${key}`,
+    "Accept: application/json",
+    "User-Agent: pi-usage-extension",
+    "x-opencode-session: pi-usage-extension",
+  ]);
+  if (!r.ok || !r.json) return { ok: false, error: r.error || "opencode Go usage unavailable" };
+
+  const usage = r.json?.usage;
+  if (!usage || typeof usage !== "object") return { ok: false, error: "No opencode Go quota windows in response." };
+
+  const lines: string[] = ["📈 Account limits (opencode Go)"];
+  const emit = (label: string, w: any) => {
+    if (!w || typeof w !== "object") return;
+    const used = Number(w.percent);
+    if (!Number.isFinite(used)) return;
+    const left = Math.max(0, 100 - used);
+    const t = usageTone(left);
+    lines.push("");
+    lines.push(`${t.icon} ${label}: ${bar(left, 24, t.fill)}  left ${left.toFixed(0)}%`);
+    lines.push(`   Resets:    ${fmtReset(w.resetsAt)}`);
+  };
+  emit("Rolling", usage.rolling);
+  emit("Weekly", usage.weekly);
+  emit("Monthly", usage.monthly);
+
+  if (lines.length === 1) return { ok: false, error: "No opencode Go quota windows in response." };
+  return { ok: true, output: lines.join("\n") };
+}
+
 function fetchProviderLimits(provider: Provider): { ok: boolean; output?: string; error?: string } {
   if (provider === "openai-codex") return fetchCodexLimits();
   if (provider === "anthropic") return fetchAnthropicLimits();
   if (provider === "github-copilot") return fetchGitHubCopilotLimits();
+  if (provider === "opencode-go") return fetchOpenCodeGoLimits();
   return fetchOpenRouterLimits();
 }
 
@@ -571,7 +616,7 @@ export default function usageCommand(pi: ExtensionAPI) {
   pi.registerCommand("usage", {
     description: "Show account quota limits by provider or local usage stats",
     getArgumentCompletions: (prefix) => {
-      const vals = ["limits", "openai-codex", "anthropic", "github-copilot", "openrouter", "local"];
+      const vals = ["limits", "openai-codex", "anthropic", "github-copilot", "openrouter", "opencode-go", "local"];
       return vals.filter((v) => v.startsWith(prefix)).map((v) => ({ value: v, label: v }));
     },
     handler: async (args, ctx) => {
@@ -584,7 +629,7 @@ export default function usageCommand(pi: ExtensionAPI) {
         (ctx as any).sessionManager?.getBranch?.()?.slice().reverse().find((e: any) => e.type === "model_change")?.provider ||
         defaultProviderFromPiSettings();
 
-      if (first === "limits" || first === "openai-codex" || first === "anthropic" || first === "github-copilot" || first === "openrouter") {
+      if (first === "limits" || first === "openai-codex" || first === "anthropic" || first === "github-copilot" || first === "openrouter" || first === "opencode-go") {
         if (first === "limits" && parts[1]) {
           ctx.ui.notify(asWhite("Use /usage <provider> for explicit provider checks. '/usage limits' only uses the active provider."), "warning");
           return;
@@ -621,7 +666,7 @@ export default function usageCommand(pi: ExtensionAPI) {
           }
         }
 
-        if (!provider || !["openai-codex", "anthropic", "github-copilot", "openrouter"].includes(provider)) {
+        if (!provider || !["openai-codex", "anthropic", "github-copilot", "openrouter", "opencode-go"].includes(provider)) {
           ctx.ui.notify(asWhite(`⚠️ ${provider || "unknown"} has no quota API in this plugin. Falling back to local usage.\n`), "warning");
           const local = renderLocalUsageFromSessions();
           if (local.ok) ctx.ui.notify(asWhite(local.output.slice(0, 8000)), "info");
@@ -629,7 +674,7 @@ export default function usageCommand(pi: ExtensionAPI) {
           return;
         }
 
-        const res = fetchProviderLimits(provider as "openai-codex" | "anthropic" | "github-copilot" | "openrouter");
+        const res = fetchProviderLimits(provider as "openai-codex" | "anthropic" | "github-copilot" | "openrouter" | "opencode-go");
         if (!res.ok) {
           ctx.ui.notify(asWhite(`⚠️ ${provider} limits unavailable\n${res.error || "unknown error"}`), "warning");
           return;
@@ -639,7 +684,7 @@ export default function usageCommand(pi: ExtensionAPI) {
       }
 
       if (first !== "local") {
-        ctx.ui.notify("Usage: /usage | /usage limits | /usage <openai-codex|anthropic|github-copilot|openrouter> | /usage local", "warning");
+        ctx.ui.notify("Usage: /usage | /usage limits | /usage <openai-codex|anthropic|github-copilot|openrouter|opencode-go> | /usage local", "warning");
         return;
       }
 
