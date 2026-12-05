@@ -45,7 +45,7 @@ After installation, reload your Pi session:
 ## How It Works Under the Hood
 
 ### 1. Smart Active Provider Inference
-To determine which provider you are using (even if you just ran `/model` or resumed a session with `--resume`), the extension checks:
+Pi extensions run synchronously in the UI. To accurately determine what model you are using (even if you just ran `/model` or resumed a session with `--resume`), the extension uses a robust fallback chain:
 1. Direct API: `ctx.getModel()?.provider`
 2. Context model: `ctx.model?.provider`
 3. Session History: Scans the session branch backwards for the last `model_change` event.
