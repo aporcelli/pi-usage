@@ -1,4 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -433,12 +435,67 @@ function fetchOpenRouterLimits(): { ok: boolean; output?: string; error?: string
   return { ok: true, output: lines.join("\n") };
 }
 
-function fetchProviderLimits(provider: Provider): { ok: boolean; output?: string; error?: string } {
-  if (provider === "openai-codex") return fetchCodexLimits();
-  if (provider === "anthropic") return fetchAnthropicLimits();
-  if (provider === "github-copilot") return fetchGitHubCopilotLimits();
-  return fetchOpenRouterLimits();
+const agyUsageSchema = Type.Object({
+  status: Type.Literal("SUCCESS"),
+  command: Type.Object({
+    name: Type.Literal("usage"),
+    data: Type.Object({
+      groups: Type.Array(Type.Object({
+        name: Type.String(),
+        buckets: Type.Array(Type.Object({
+          name: Type.String(),
+          remaining_fraction: Type.Number({ minimum: 0, maximum: 1 }),
+          reset_time: Type.Optional(Type.String()),
+        })),
+      })),
+    }),
+  }),
+});
+
+type LimitsResult = { ok: boolean; output?: string; error?: string };
+
+async function fetchAntigravityLimits(pi: ExtensionAPI): Promise<LimitsResult> {
+  const result = await pi.exec("agy", ["usage", "--json"], { timeout: 15000 });
+  if (result.killed) return { ok: false, error: "agy usage timed out." };
+  if (result.code !== 0) {
+    return { ok: false, error: "Could not run agy usage. Ensure agy is on PATH and you are signed in." };
+  }
+
+  let data: unknown;
+  try {
+    data = JSON.parse(result.stdout);
+  } catch {
+    return { ok: false, error: "agy usage did not return valid JSON." };
+  }
+  if (!Value.Check(agyUsageSchema, data)) {
+    return { ok: false, error: "agy usage did not return valid quota data." };
+  }
+
+  const lines = ["📈 Account limits (Google Antigravity)"];
+  for (const group of data.command.data.groups) {
+    if (!group.buckets.length) continue;
+    lines.push("", group.name);
+    for (const bucket of group.buckets) {
+      const left = bucket.remaining_fraction * 100;
+      const t = usageTone(left);
+      lines.push(`${t.icon} ${bucket.name}: ${bar(left, 24, t.fill)}`);
+      // agy reports the Unix epoch when no reset is scheduled.
+      if (bucket.reset_time && Date.parse(bucket.reset_time) > 0) {
+        lines.push(`   Resets:    ${fmtReset(bucket.reset_time)}`);
+      }
+    }
+  }
+  if (lines.length === 1) return { ok: false, error: "No Antigravity quota windows in response." };
+  return { ok: true, output: lines.join("\n") };
 }
+
+const quotaProviders = new Map<string, (pi: ExtensionAPI) => LimitsResult | Promise<LimitsResult>>([
+  ["openai-codex", fetchCodexLimits],
+  ["anthropic", fetchAnthropicLimits],
+  ["github-copilot", fetchGitHubCopilotLimits],
+  ["openrouter", fetchOpenRouterLimits],
+  ["antigravity", fetchAntigravityLimits],
+]);
 
 type UsageTotals = {
   input: number;
@@ -571,7 +628,7 @@ export default function usageCommand(pi: ExtensionAPI) {
   pi.registerCommand("usage", {
     description: "Show account quota limits by provider or local usage stats",
     getArgumentCompletions: (prefix) => {
-      const vals = ["limits", "openai-codex", "anthropic", "github-copilot", "openrouter", "local"];
+      const vals = ["limits", ...quotaProviders.keys(), "local"];
       return vals.filter((v) => v.startsWith(prefix)).map((v) => ({ value: v, label: v }));
     },
     handler: async (args, ctx) => {
@@ -584,7 +641,7 @@ export default function usageCommand(pi: ExtensionAPI) {
         (ctx as any).sessionManager?.getBranch?.()?.slice().reverse().find((e: any) => e.type === "model_change")?.provider ||
         defaultProviderFromPiSettings();
 
-      if (first === "limits" || first === "openai-codex" || first === "anthropic" || first === "github-copilot" || first === "openrouter") {
+      if (first === "limits" || quotaProviders.has(first)) {
         if (first === "limits" && parts[1]) {
           ctx.ui.notify(asWhite("Use /usage <provider> for explicit provider checks. '/usage limits' only uses the active provider."), "warning");
           return;
@@ -621,7 +678,8 @@ export default function usageCommand(pi: ExtensionAPI) {
           }
         }
 
-        if (!provider || !["openai-codex", "anthropic", "github-copilot", "openrouter"].includes(provider)) {
+        const fetchLimits = quotaProviders.get(provider);
+        if (!fetchLimits) {
           ctx.ui.notify(asWhite(`⚠️ ${provider || "unknown"} has no quota API in this plugin. Falling back to local usage.\n`), "warning");
           const local = renderLocalUsageFromSessions();
           if (local.ok) ctx.ui.notify(asWhite(local.output.slice(0, 8000)), "info");
@@ -629,7 +687,7 @@ export default function usageCommand(pi: ExtensionAPI) {
           return;
         }
 
-        const res = fetchProviderLimits(provider as "openai-codex" | "anthropic" | "github-copilot" | "openrouter");
+        const res = await fetchLimits(pi);
         if (!res.ok) {
           ctx.ui.notify(asWhite(`⚠️ ${provider} limits unavailable\n${res.error || "unknown error"}`), "warning");
           return;
@@ -639,7 +697,7 @@ export default function usageCommand(pi: ExtensionAPI) {
       }
 
       if (first !== "local") {
-        ctx.ui.notify("Usage: /usage | /usage limits | /usage <openai-codex|anthropic|github-copilot|openrouter> | /usage local", "warning");
+        ctx.ui.notify(`Usage: /usage | /usage limits | /usage <${[...quotaProviders.keys()].join("|")}> | /usage local`, "warning");
         return;
       }
 

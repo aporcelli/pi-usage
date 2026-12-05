@@ -37,7 +37,7 @@ After installation, reload your Pi session:
 
 - **/usage <provider>**
   Checks account limits for a specific provider.
-  Supported providers: `openai-codex`, `anthropic`, `github-copilot`, `openrouter`.
+  Supported providers: `openai-codex`, `anthropic`, `github-copilot`, `openrouter`, `antigravity`.
 
 - **/usage local**
   Bypasses provider APIs completely and calculates historical token usage (24h, 7d, 30d) directly from your Pi session files.
@@ -45,7 +45,7 @@ After installation, reload your Pi session:
 ## How It Works Under the Hood
 
 ### 1. Smart Active Provider Inference
-Pi extensions run synchronously in the UI. To accurately determine what model you are using (even if you just ran `/model` or resumed a session with `--resume`), the extension uses a robust fallback chain:
+To determine which provider you are using (even if you just ran `/model` or resumed a session with `--resume`), the extension checks:
 1. Direct API: `ctx.getModel()?.provider`
 2. Context model: `ctx.model?.provider`
 3. Session History: Scans the session branch backwards for the last `model_change` event.
@@ -56,6 +56,7 @@ The extension does not use hardcoded paths. It reads credentials natively from P
 - Checks `~/.pi/agent/auth.json` first (for OAuth tokens generated via Pi's `/login` or saved API keys).
 - Falls back to standard environment variables (e.g., `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN`/`GH_TOKEN`).
 - For GitHub Copilot, it also falls back to `gh auth token` automatically when available.
+- For Google Antigravity, it runs `agy usage --json` using the account signed in to the CLI and displays the remaining quota for each model group.
 
 ### 3. Portable Timezone Formatting
 Reset times (e.g., "Resets: 15:00 on 12 May") are automatically localized. You can force a specific timezone by setting an environment variable. Resolution order:
@@ -75,6 +76,7 @@ The terminal output uses specialized formatting:
 
 - **"No limits data" or "Unavailable"**: Ensure you have logged in via `/login` in Pi (for OAuth providers) or that your API keys are exported in your shell.
 - **GitHub Copilot unavailable**: run `gh auth login` (or export `GITHUB_TOKEN`) so `/usage github-copilot` can resolve a valid token fallback.
+- **Antigravity unavailable**: make sure `agy` is on `PATH`, sign in to the CLI, and check that `agy usage --json` works.
 - **Wrong Reset Timezone**: Export `PI_USAGE_TZ` in your shell profile.
 - **"local usage unavailable"**: Verify that `~/.pi/agent/sessions` exists and contains Pi session `.jsonl` files.
 
