@@ -27,6 +27,10 @@ After installation, reload your Pi session:
 /reload
 ```
 
+## Footer
+
+Pi’s standard footer shows a compact quota summary for the active supported provider, for example `Codex remaining · 5h 72% · 7d 48%`. The extension checks in the background at startup, when you switch providers, and after responses, at most once a minute while you stay on the same provider. Run `/usage` for details and reset times.
+
 ## Commands
 
 - **/usage**
@@ -45,7 +49,7 @@ After installation, reload your Pi session:
 ## How It Works Under the Hood
 
 ### 1. Smart Active Provider Inference
-Pi extensions run synchronously in the UI. To accurately determine what model you are using (even if you just ran `/model` or resumed a session with `--resume`), the extension uses a robust fallback chain:
+The footer uses Pi’s active model. The `/usage` command resolves the active provider in this order:
 1. Direct API: `ctx.getModel()?.provider`
 2. Context model: `ctx.model?.provider`
 3. Session History: Scans the session branch backwards for the last `model_change` event.
