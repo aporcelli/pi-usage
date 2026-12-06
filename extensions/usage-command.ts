@@ -2,7 +2,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 type Provider = string;
 
@@ -105,27 +108,32 @@ function readPiAuth(provider: Provider): PiAuthEntry | null {
   return auth[provider] || null;
 }
 
-function runCurlJson(url: string, headers: string[], timeoutMs = 15000): { ok: boolean; json?: any; error?: string } {
+type CurlResult = { ok: true; json: any } | { ok: false; error: string };
+
+async function runCurlJson(url: string, headers: string[]): Promise<CurlResult> {
   const args = ["-sS", url];
   for (const h of headers) args.push("-H", h);
-  const r = spawnSync("curl", args, { encoding: "utf8", timeout: timeoutMs });
-  if (r.status !== 0) return { ok: false, error: r.stderr || `curl exit ${r.status}` };
+  let stdout: string;
   try {
-    return { ok: true, json: JSON.parse(r.stdout || "{}") };
-  } catch (e) {
-    return { ok: false, error: `invalid json: ${String(e)}` };
+    ({ stdout } = await execFileAsync("curl", args, { timeout: 15000 }));
+  } catch (error) {
+    const { stderr, code } = error as { stderr?: string; code?: string | number };
+    return { ok: false, error: stderr || (code === undefined ? "curl request failed" : `curl exit ${code}`) };
+  }
+  try {
+    return { ok: true, json: JSON.parse(stdout) };
+  } catch {
+    return { ok: false, error: "Invalid JSON response" };
   }
 }
 
-function ghCliToken(): string | null {
-  const r = spawnSync("gh", ["auth", "token"], {
-    encoding: "utf8",
-    timeout: 5000,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (r.status !== 0) return null;
-  const t = String(r.stdout || "").trim();
-  return t || null;
+async function ghCliToken(): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("gh", ["auth", "token"], { timeout: 5000 });
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 function copilotHeaders(authHeader: string): string[] {
@@ -140,15 +148,14 @@ function copilotHeaders(authHeader: string): string[] {
   ];
 }
 
-function refreshCodexToken(refreshToken: string): string | null {
+async function refreshCodexToken(refreshToken: string): Promise<string | null> {
   const body = new URLSearchParams({
     grant_type: "refresh_token",
     refresh_token: refreshToken,
     client_id: CODEX_OAUTH_CLIENT_ID,
   });
-  const r = spawnSync(
-    "curl",
-    [
+  try {
+    const { stdout } = await execFileAsync("curl", [
       "-sS",
       "-X",
       "POST",
@@ -157,19 +164,15 @@ function refreshCodexToken(refreshToken: string): string | null {
       "Content-Type: application/x-www-form-urlencoded",
       "--data",
       body.toString(),
-    ],
-    { encoding: "utf8", timeout: 15000 },
-  );
-  if (r.status !== 0) return null;
-  try {
-    const j = JSON.parse(r.stdout || "{}");
+    ], { timeout: 15000 });
+    const j = JSON.parse(stdout);
     return typeof j.access_token === "string" ? j.access_token : null;
   } catch {
     return null;
   }
 }
 
-function fetchCodexLimits(): { ok: boolean; output?: string; error?: string } {
+async function fetchCodexLimits(): Promise<{ ok: boolean; output?: string; error?: string }> {
   const e = readPiAuth("openai-codex") as PiAuthEntry | null;
   if (!e || e.type !== "oauth") return { ok: false, error: "No openai-codex OAuth in ~/.pi/agent/auth.json. Run /login." };
   const access = String(e.access || "").trim();
@@ -184,12 +187,13 @@ function fetchCodexLimits(): { ok: boolean; output?: string; error?: string } {
       ...(e.accountId ? [`ChatGPT-Account-Id: ${e.accountId}`] : []),
     ]);
 
-  let r = call(access);
+  let r = await call(access);
   if (!r.ok) {
-    const newAccess = refreshCodexToken(refresh);
-    if (newAccess) r = call(newAccess);
+    const newAccess = await refreshCodexToken(refresh);
+    if (newAccess) r = await call(newAccess);
   }
-  if (!r.ok || !r.json) return { ok: false, error: r.error || "Codex usage unavailable" };
+  if (!r.ok) return r;
+  if (!r.json) return { ok: false, error: "Codex usage unavailable" };
 
   const p = r.json?.rate_limit?.primary_window || {};
   const s = r.json?.rate_limit?.secondary_window || {};
@@ -210,19 +214,20 @@ function fetchCodexLimits(): { ok: boolean; output?: string; error?: string } {
   return { ok: true, output: lines.join("\n") };
 }
 
-function fetchAnthropicLimits(): { ok: boolean; output?: string; error?: string } {
+async function fetchAnthropicLimits(): Promise<{ ok: boolean; output?: string; error?: string }> {
   const e = readPiAuth("anthropic") as PiAuthEntry | null;
   const token = e?.type === "oauth" ? String(e.access || "").trim() : String(process.env.ANTHROPIC_API_KEY || "").trim();
   if (!token) return { ok: false, error: "No Anthropic auth found. Use /login or set ANTHROPIC_API_KEY." };
 
-  const r = runCurlJson("https://api.anthropic.com/api/oauth/usage", [
+  const r = await runCurlJson("https://api.anthropic.com/api/oauth/usage", [
     `Authorization: Bearer ${token}`,
     "Accept: application/json",
     "Content-Type: application/json",
     "anthropic-beta: oauth-2025-04-20",
     "User-Agent: pi-usage-extension",
   ]);
-  if (!r.ok || !r.json) return { ok: false, error: r.error || "Anthropic usage unavailable" };
+  if (!r.ok) return r;
+  if (!r.json) return { ok: false, error: "Anthropic usage unavailable" };
 
   const five = r.json?.five_hour;
   const week = r.json?.seven_day;
@@ -329,11 +334,11 @@ function parseGitHubCopilotWindows(data: any): CopilotWindow[] {
   return [];
 }
 
-function fetchGitHubCopilotLimits(): { ok: boolean; output?: string; error?: string } {
+async function fetchGitHubCopilotLimits(): Promise<{ ok: boolean; output?: string; error?: string }> {
   const e = readPiAuth("github-copilot") as PiAuthEntry | null;
   const stored = e?.type === "oauth" ? String(e.access || "").trim() : "";
   const tokens = [stored, String(process.env.GITHUB_TOKEN || "").trim(), String(process.env.GH_TOKEN || "").trim()].filter(Boolean);
-  const cli = ghCliToken();
+  const cli = await ghCliToken();
   if (cli && !tokens.includes(cli)) tokens.push(cli);
   if (!tokens.length) return { ok: false, error: "No GitHub Copilot token found. Login in Pi or run 'gh auth login'." };
 
@@ -344,9 +349,9 @@ function fetchGitHubCopilotLimits(): { ok: boolean; output?: string; error?: str
 
   for (const t of tokens) {
     // 1) Try exchange endpoint
-    const exchange = runCurlJson("https://api.github.com/copilot_internal/v2/token", copilotHeaders(`Bearer ${t}`));
+    const exchange = await runCurlJson("https://api.github.com/copilot_internal/v2/token", copilotHeaders(`Bearer ${t}`));
     if (exchange.ok && exchange.json?.token) {
-      const usage = tryUsage(`Bearer ${exchange.json.token}`);
+      const usage = await tryUsage(`Bearer ${exchange.json.token}`);
       if (usage.ok && usage.json) {
         usageResp = usage;
         break;
@@ -355,7 +360,7 @@ function fetchGitHubCopilotLimits(): { ok: boolean; output?: string; error?: str
 
     // 2) Try direct forms
     for (const auth of [`token ${t}`, `Bearer ${t}`]) {
-      const usage = tryUsage(auth);
+      const usage = await tryUsage(auth);
       if (usage.ok && usage.json) {
         usageResp = usage;
         break;
@@ -398,16 +403,19 @@ function fetchGitHubCopilotLimits(): { ok: boolean; output?: string; error?: str
   return { ok: true, output: lines.join("\n") };
 }
 
-function fetchOpenRouterLimits(): { ok: boolean; output?: string; error?: string } {
+async function fetchOpenRouterLimits(): Promise<{ ok: boolean; output?: string; error?: string }> {
   const e = readPiAuth("openrouter") as PiAuthEntry | null;
   const key = e?.type === "api_key" ? String(e.key || "").trim() : String(process.env.OPENROUTER_API_KEY || "").trim();
   if (!key) return { ok: false, error: "No OPENROUTER_API_KEY (or auth.json openrouter key) found." };
 
   const base = String(process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
   const headers = [`Authorization: Bearer ${key}`, "Accept: application/json"];
-  const credits = runCurlJson(`${base}/credits`, headers);
-  const quota = runCurlJson(`${base}/key`, headers);
-  if (!credits.ok || !credits.json) return { ok: false, error: credits.error || "OpenRouter credits unavailable" };
+  const [credits, quota] = await Promise.all([
+    runCurlJson(`${base}/credits`, headers),
+    runCurlJson(`${base}/key`, headers),
+  ]);
+  if (!credits.ok) return credits;
+  if (!credits.json) return { ok: false, error: "OpenRouter credits unavailable" };
 
   const c = credits.json?.data || {};
   const total = Number(c.total_credits || 0);
@@ -433,7 +441,7 @@ function fetchOpenRouterLimits(): { ok: boolean; output?: string; error?: string
   return { ok: true, output: lines.join("\n") };
 }
 
-function fetchProviderLimits(provider: Provider): { ok: boolean; output?: string; error?: string } {
+function fetchProviderLimits(provider: Provider): Promise<{ ok: boolean; output?: string; error?: string }> {
   if (provider === "openai-codex") return fetchCodexLimits();
   if (provider === "anthropic") return fetchAnthropicLimits();
   if (provider === "github-copilot") return fetchGitHubCopilotLimits();
@@ -568,6 +576,8 @@ function renderLocalUsageFromSessions(): { ok: boolean; output: string; error?: 
 }
 
 export default function usageCommand(pi: ExtensionAPI) {
+  let visibleQuotaChecks = 0;
+
   pi.registerCommand("usage", {
     description: "Show account quota limits by provider or local usage stats",
     getArgumentCompletions: (prefix) => {
@@ -629,7 +639,20 @@ export default function usageCommand(pi: ExtensionAPI) {
           return;
         }
 
-        const res = fetchProviderLimits(provider as "openai-codex" | "anthropic" | "github-copilot" | "openrouter");
+        let loadingShown = false;
+        const loadingTimer = ctx.hasUI ? setTimeout(() => {
+          loadingShown = true;
+          if (++visibleQuotaChecks === 1) {
+            ctx.ui.setWidget("pi-usage-loading", ["Checking account limits…"]);
+          }
+        }, 300) : undefined;
+
+        const res = await fetchProviderLimits(provider).finally(() => {
+          clearTimeout(loadingTimer);
+          if (loadingShown && --visibleQuotaChecks === 0) {
+            ctx.ui.setWidget("pi-usage-loading", undefined);
+          }
+        });
         if (!res.ok) {
           ctx.ui.notify(asWhite(`⚠️ ${provider} limits unavailable\n${res.error || "unknown error"}`), "warning");
           return;
