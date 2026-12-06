@@ -576,6 +576,8 @@ function renderLocalUsageFromSessions(): { ok: boolean; output: string; error?: 
 }
 
 export default function usageCommand(pi: ExtensionAPI) {
+  let visibleQuotaChecks = 0;
+
   pi.registerCommand("usage", {
     description: "Show account quota limits by provider or local usage stats",
     getArgumentCompletions: (prefix) => {
@@ -637,7 +639,20 @@ export default function usageCommand(pi: ExtensionAPI) {
           return;
         }
 
-        const res = await fetchProviderLimits(provider as "openai-codex" | "anthropic" | "github-copilot" | "openrouter");
+        let loadingShown = false;
+        const loadingTimer = ctx.hasUI ? setTimeout(() => {
+          loadingShown = true;
+          if (++visibleQuotaChecks === 1) {
+            ctx.ui.setWidget("pi-usage-loading", ["Checking account limits…"]);
+          }
+        }, 300) : undefined;
+
+        const res = await fetchProviderLimits(provider).finally(() => {
+          clearTimeout(loadingTimer);
+          if (loadingShown && --visibleQuotaChecks === 0) {
+            ctx.ui.setWidget("pi-usage-loading", undefined);
+          }
+        });
         if (!res.ok) {
           ctx.ui.notify(asWhite(`⚠️ ${provider} limits unavailable\n${res.error || "unknown error"}`), "warning");
           return;
